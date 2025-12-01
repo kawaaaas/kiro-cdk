@@ -102,6 +102,9 @@
 3. WHEN CDN が Frontend Bucket にアクセスする THEN システムは OAC を使用してバケットポリシーを自動設定しなければならない
 4. WHEN すべてのリソースが作成される THEN システムは転送時の暗号化（HTTPS/TLS）を強制しなければならない
 5. WHEN すべてのリソースが作成される THEN システムは保存時の暗号化を有効にしなければならない
+6. WHEN API Gateway が作成される THEN システムは CloudFront 認証用のシークレットを Secrets Manager で生成しなければならない
+7. WHEN Memory Function が実行される THEN システムは CloudFront からのカスタムヘッダー（x-origin-verify）を検証しなければならない
+8. WHEN カスタムヘッダーが無効または欠落している THEN システムは 403 Forbidden エラーを返却しなければならない
 
 ### 要件 8: 監視とロギング
 

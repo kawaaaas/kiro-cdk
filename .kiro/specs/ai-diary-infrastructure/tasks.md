@@ -5,26 +5,32 @@
   - CDK プロジェクトの基本構造を作成
   - 必要な依存関係を package.json に追加
   - TypeScript 設定と Biome 設定を確認
+  - コンストラクト分割のディレクトリ構造を作成（lib/stacks、lib/constructs）
   - 要件: 全般
 
 - [ ] 2. バックエンドスタックの実装
-- [x] 2.1 DynamoDB Table の作成
+- [x] 2.1 DatabaseConstruct の作成
 
+  - lib/constructs/database-construct.ts を作成
   - Memory Table を作成
   - パーティションキー userId、ソートキー date を設定
   - オンデマンド課金モード、暗号化、PITR、RemovalPolicy.DESTROY を設定
+  - BackendStack から DatabaseConstruct を使用
   - 要件: 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 10.2
 
-- [ ] 2.2 Lambda 関数のコード実装
+- [x] 2.2 Lambda 関数のハンドラーコード実装
 
-  - Memory Function のハンドラーコードを作成
+  - lambda/handlers/memory-handler.ts を作成
   - クエリパラメータの抽出ロジックを実装
   - DynamoDB 検索ロジックを実装
   - Bedrock 呼び出しロジックを実装
+  - CloudFront カスタムヘッダー（x-origin-verify）の検証ロジックを実装
+  - Secrets Manager からシークレット値を取得（キャッシュ利用）
+  - 不正なアクセスを 403 Forbidden で拒否
   - エラーハンドリングを実装
-  - 要件: 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 6.1, 6.2, 6.3, 6.4
+  - 要件: 5.1, 5.2, 5.3, 5.4, 5.5, 5.6, 5.7, 6.1, 6.2, 6.3, 6.4, 7.6, 7.7, 7.8
 
-- [ ]\* 2.3 Lambda 関数のプロパティテストを作成
+- [x] 2.3 Lambda 関数のプロパティテストを作成
 
   - Property 20: クエリパラメータの抽出
   - Property 21: DynamoDB 検索の実行
@@ -33,55 +39,69 @@
   - fast-check を使用して 100 回以上の反復テストを実装
   - 要件: 5.1, 5.2, 6.3, 6.4
 
-- [ ] 2.4 Lambda 関数リソースの作成
+- [x] 2.4 LambdaConstruct の作成
 
+  - lib/constructs/lambda-construct.ts を実装
   - Memory Function の Lambda リソースを作成
   - Node.js 22.x、512MB、30 秒タイムアウトを設定
   - 環境変数 TABLE_NAME、MODEL_ID を設定
   - CloudWatch Logs の保持期間を 1 週間に設定
-  - 要件: 3.1, 3.2, 3.4, 3.5, 8.1, 8.3
-
-- [ ] 2.5 IAM 権限の付与
-
   - Memory Table への grantReadWriteData 権限を付与
   - Bedrock InvokeModel API への権限を付与
-  - 要件: 3.3, 6.5, 7.1, 7.2
+  - BackendStack から LambdaConstruct を使用
+  - 要件: 3.1, 3.2, 3.3, 3.4, 3.5, 6.5, 7.1, 7.2, 8.1, 8.3
 
-- [ ] 2.6 API Gateway の作成
+- [x] 2.5 ApiConstruct の作成
 
+  - lib/constructs/api-construct.ts を実装
   - HTTP API を作成
   - GET /memories エンドポイントを作成
   - Lambda 関数を統合
   - CloudWatch Logs へのアクセスログ出力を有効化
-  - 要件: 2.1, 2.3, 2.4, 2.5, 8.2
+  - CloudFront 認証用のシークレット生成（Secrets Manager）
+  - Lambda 関数にシークレット読み取り権限を付与（grantRead メソッド使用）
+  - 環境変数 API_SECRET_ARN を Lambda 関数に渡す
+  - CloudFormation 出力でシークレット ARN をエクスポート
+  - BackendStack から ApiConstruct を使用
+  - 要件: 2.1, 2.3, 2.4, 2.5, 7.4, 7.6, 8.2
 
-- [ ]\* 2.7 バックエンドスタックのユニットテストを作成
+- [ ] 2.6 バックエンドコンストラクトのユニットテストを作成
 
-  - DynamoDB Table の設定を検証
-  - Lambda 関数の設定を検証
-  - API Gateway の設定を検証
+  - DatabaseConstruct のテストを作成
+  - LambdaConstruct のテストを作成
+  - ApiConstruct のテストを作成
+  - BackendStack の統合テストを作成
+  - DynamoDB Table、Lambda 関数、API Gateway の設定を検証
   - IAM 権限を検証
   - 要件: 全般
 
 - [ ] 3. フロントエンドスタックの実装
-- [ ] 3.1 S3 Bucket の作成
+- [ ] 3.1 StorageConstruct の作成
 
+  - lib/constructs/storage-construct.ts を作成
   - Frontend Bucket を作成
   - 暗号化、パブリックアクセスブロックを設定
   - RemovalPolicy.DESTROY、autoDeleteObjects を設定
   - 要件: 1.1, 1.2, 10.1
 
-- [ ] 3.2 CloudFront Distribution の作成
+- [ ] 3.2 CdnConstruct の作成
 
+  - lib/constructs/cdn-construct.ts を作成
   - S3 オリジンをデフォルトとして作成（OAC 使用）
   - API Gateway オリジンを作成
+  - API Gateway オリジンにカスタムヘッダー（x-origin-verify）を追加
+  - Secrets Manager からシークレット値を取得してヘッダー値に設定
   - デフォルトビヘイビア / を S3 にルーティング
   - /api/\* ビヘイビアを API Gateway にルーティング
   - HTTPS 強制、デフォルトルートオブジェクト index.html を設定
-  - 要件: 1.3, 1.4, 1.5
+  - FrontendStack から StorageConstruct と CdnConstruct を使用
+  - 要件: 1.3, 1.4, 1.5, 7.6, 7.7
 
-- [ ]\* 3.3 フロントエンドスタックのユニットテストを作成
+- [ ]\* 3.3 フロントエンドコンストラクトのユニットテストを作成
 
+  - StorageConstruct のテストを作成
+  - CdnConstruct のテストを作成
+  - FrontendStack の統合テストを作成
   - S3 Bucket の設定を検証
   - CloudFront の複数オリジン設定を検証
   - CloudFront のパスルーティングを検証
@@ -125,17 +145,18 @@
   - すべてのテストが通ることを確認し、問題があればユーザーに質問する
 
 - [ ] 6. デプロイメントとドキュメント
-- [ ] 6.1 CDK アプリケーションのエントリーポイントを作成
+- [x] 6.1 CDK アプリケーションのエントリーポイントを作成
 
-  - bin/ディレクトリにエントリーポイントを作成
-  - BackendStack と FrontendStack をインスタンス化
+  - bin/kiro-cdk.ts を作成
+  - BackendStack をインスタンス化
+  - FrontendStack をインスタンス化（今後実装）
   - 要件: 全般
 
-- [ ] 6.2 README の更新
+- [x] 6.2 README とドキュメントの更新
 
-  - デプロイ手順を記載
-  - 環境変数の説明を記載
-  - クリーンアップ手順を記載
+  - README.md を更新（デプロイ手順、環境変数、クリーンアップ手順）
+  - docs/project-structure.md を作成（プロジェクト構造の詳細説明）
+  - コンストラクト分割の設計を記載
   - 要件: 全般
 
 - [ ]\* 6.3 統合テストの作成（オプション）

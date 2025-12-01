@@ -177,6 +177,7 @@ interface MemoryData {
 - タイプ: HTTP API（REST API より低コスト・低レイテンシ）
 - CORS: 無効（CloudFront が単一オリジンとして機能するため不要）
 - ログ: CloudWatch Logs に出力
+- セキュリティ: CloudFront 認証用のシークレットを Secrets Manager で生成
 
 **エンドポイント**:
 
@@ -184,10 +185,18 @@ interface MemoryData {
   - CloudFront 経由のアクセスパス: `/api/memories?userId={userId}&date={date}`
   - レスポンス: `{ title: string, content: string }`
 
+**セキュリティ機能**:
+
+- Secrets Manager でランダムなシークレット値を生成（32 文字）
+- CloudFront はカスタムヘッダー（x-origin-verify）でシークレット値を送信
+- Lambda 関数はヘッダーを検証し、CloudFront 経由のアクセスのみを許可
+- 不正なアクセスは 403 Forbidden で拒否
+
 **注意事項**:
 
 - API Gateway は CloudFront からのみアクセスされる
 - フロントエンドからは `/api/*` パスで CloudFront 経由でアクセス
+- 直接 API Gateway へのアクセスは Lambda 関数で拒否される
 
 ## データモデル
 
@@ -404,6 +413,22 @@ _任意の_ Memory Function の実行に対して、システムは CloudWatch L
 _任意の_ Memory Function でのエラー発生時に対して、システムはエラー詳細を CloudWatch Logs に記録しなければならない
 **検証方法**: Requirements 8.5
 
+**Property 31: CloudFront 認証用シークレットの生成**
+_すべての_ API Construct は、Secrets Manager で CloudFront 認証用のシークレットを生成しなければならない
+**検証方法**: Requirements 7.6
+
+**Property 32: カスタムヘッダーの検証**
+_任意の_ Memory Function へのリクエストに対して、x-origin-verify ヘッダーが Secrets Manager のシークレット値と一致しなければならない
+**検証方法**: Requirements 7.7
+
+**Property 33: 不正なヘッダーの拒否**
+_任意の_ x-origin-verify ヘッダーが無効または欠落しているリクエストに対して、Memory Function は 403 Forbidden エラーを返却しなければならない
+**検証方法**: Requirements 7.8
+
+**Property 34: シークレット読み取り権限の付与**
+_すべての_ Memory Function は、Secrets Manager のシークレットへの読み取り権限を持たなければならない
+**検証方法**: Requirements 7.6
+
 ## エラーハンドリング
 
 ### Lambda 関数のエラー処理
@@ -538,8 +563,18 @@ DynamoDB へは grantReadWriteData メソッド、Bedrock へは InvokeModel API
 
 **API Gateway**:
 
-- CORS 設定による制限
+- CloudFront からのアクセスのみ許可（カスタムヘッダー検証）
+- Secrets Manager でシークレット値を管理
+- Lambda 関数でヘッダー検証を実施
 - 将来的な認証機能の追加を考慮（Cognito 等）
+
+**カスタムヘッダー検証の仕組み**:
+
+1. API Construct が Secrets Manager でシークレット値を生成
+2. Lambda 関数にシークレット読み取り権限を付与
+3. CloudFront がカスタムヘッダー（x-origin-verify）でシークレット値を送信
+4. Lambda 関数がヘッダー値を検証
+5. 不正なアクセスは 403 Forbidden で拒否し、CloudWatch Logs に記録
 
 **DynamoDB**:
 
@@ -561,13 +596,178 @@ DynamoDB へは grantReadWriteData メソッド、Bedrock へは InvokeModel API
 - API Gateway のリクエスト数、レイテンシ
 - DynamoDB の読み書きキャパシティ
 
+## CDK コンストラクト設計
+
+### コンストラクト分割戦略
+
+CDK のベストプラクティスに従い、役割ごとにコンストラクトを分割します。これにより、可読性、再利用性、テスト容易性が向上します。
+
+### プロジェクト構造
+
+```
+lib/
+├── stacks/                      # スタック定義
+│   ├── backend-stack.ts         # バックエンドスタック
+│   └── frontend-stack.ts        # フロントエンドスタック（今後実装）
+└── constructs/                  # 再利用可能なコンストラクト
+    ├── database-construct.ts    # データベースコンストラクト
+    ├── lambda-construct.ts      # Lambda関数コンストラクト
+    └── api-construct.ts         # API Gatewayコンストラクト
+```
+
+### コンストラクトの責務
+
+#### DatabaseConstruct
+
+**責務**: DynamoDB Memory Table の管理
+
+**公開プロパティ**:
+
+- `memoryTable: dynamodb.Table` - 日記データを保存する DynamoDB テーブル
+
+**実装内容**:
+
+- パーティションキーとソートキーの設定
+- オンデマンド課金モードの設定
+- 暗号化とポイントインタイムリカバリの有効化
+- 開発環境用の削除ポリシー設定
+
+**使用例**:
+
+```typescript
+const database = new DatabaseConstruct(this, "Database");
+const table = database.memoryTable;
+```
+
+#### LambdaConstruct
+
+**責務**: Lambda 関数の管理
+
+**公開プロパティ**:
+
+- `memoryFunction: lambda.Function` - 日記の取得・生成・保存を行う Lambda 関数
+
+**依存関係**:
+
+- `memoryTable: dynamodb.Table` - DatabaseConstruct から渡される
+
+**実装内容**:
+
+- Lambda 関数の作成（Node.js 22.x、512MB、30 秒タイムアウト）
+- 環境変数の設定（TABLE_NAME、MODEL_ID）
+- CloudWatch Logs の設定（1 週間保持）
+- DynamoDB と Bedrock への IAM 権限付与
+
+**使用例**:
+
+```typescript
+const lambda = new LambdaConstruct(this, "Lambda", {
+  memoryTable: database.memoryTable,
+});
+```
+
+#### ApiConstruct
+
+**責務**: API Gateway の管理
+
+**公開プロパティ**:
+
+- `httpApi: apigateway.HttpApi` - HTTP API
+- `apiSecret: secretsmanager.Secret` - CloudFront 認証用のシークレット
+
+**依存関係**:
+
+- `memoryFunction: lambda.Function` - LambdaConstruct から渡される
+
+**実装内容**:
+
+- HTTP API の作成
+- GET /memories エンドポイントの設定
+- Lambda 統合の設定
+- CloudWatch Logs へのアクセスログ出力
+- CloudFront 認証用のシークレット生成（Secrets Manager）
+- Lambda 関数にシークレット読み取り権限を付与
+- CloudFormation 出力でシークレット ARN をエクスポート
+
+**セキュリティ機能**:
+
+- Secrets Manager でランダムなシークレット値を生成（32 文字）
+- Lambda 関数にシークレット読み取り権限を付与（grantRead メソッド使用）
+- 環境変数 API_SECRET_ARN を Lambda 関数に渡す
+- CloudFront Construct で使用するためにシークレット ARN を出力
+
+**使用例**:
+
+```typescript
+const api = new ApiConstruct(this, "Api", {
+  memoryFunction: lambda.memoryFunction,
+});
+// CloudFront Constructでapi.apiSecret.secretArnを使用
+```
+
+#### BackendStack
+
+**責務**: すべてのコンストラクトを統合し、スタックとして管理
+
+**実装内容**:
+
+```typescript
+export class BackendStack extends cdk.Stack {
+  public readonly database: DatabaseConstruct;
+
+  constructor(scope: Construct, id: string, props?: cdk.StackProps) {
+    super(scope, id, props);
+
+    // データベースコンストラクトの作成
+    this.database = new DatabaseConstruct(this, "Database");
+
+    // Lambda関数コンストラクトの作成（今後実装）
+    // const lambda = new LambdaConstruct(this, "Lambda", {
+    //   memoryTable: this.database.memoryTable,
+    // });
+
+    // API Gatewayコンストラクトの作成（今後実装）
+    // const api = new ApiConstruct(this, "Api", {
+    //   memoryFunction: lambda.memoryFunction,
+    // });
+
+    // スタックレベルでタグを一括適用
+    cdk.Tags.of(this).add("Environment", "Development");
+    cdk.Tags.of(this).add("Project", "AIDiary");
+    cdk.Tags.of(this).add("ManagedBy", "CDK");
+  }
+}
+```
+
+### コンストラクト分割の利点
+
+1. **関心の分離**: 各コンストラクトが単一の責務を持つ
+2. **再利用性**: コンストラクトは他のスタックでも使用可能
+3. **テスト容易性**: 各コンストラクトを個別にテスト可能
+4. **可読性**: スタックファイルがシンプルで理解しやすい
+5. **保守性**: 変更時に該当コンストラクトのみを修正
+
+### 依存関係の流れ
+
+```
+BackendStack
+  ├── DatabaseConstruct
+  │     └── memoryTable
+  ├── LambdaConstruct
+  │     ├── 依存: memoryTable
+  │     └── memoryFunction
+  └── ApiConstruct
+        ├── 依存: memoryFunction
+        └── httpApi
+```
+
 ## デプロイメント
 
 ### CDK スタック構成
 
 プロジェクトは 2 つのスタックに分割します:
 
-1. **FrontendStack**: S3 + CloudFront
+1. **FrontendStack**: S3 + CloudFront（今後実装）
 2. **BackendStack**: API Gateway + Lambda + DynamoDB
 
 **理由**:
