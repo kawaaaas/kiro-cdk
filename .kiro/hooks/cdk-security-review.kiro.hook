@@ -1,0 +1,18 @@
+{
+  "enabled": true,
+  "name": "CDK Security Review",
+  "description": "Automatically reviews AWS CDK code modifications for security issues using the AWS Well-Architected Framework Security Pillar. Analyzes resources for high-risk misconfigurations like open security groups, unencrypted data, and overly permissive IAM roles. Inserts comments with remediation suggestions for critical issues.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "**/*.ts",
+      "**/lib/**/*.ts",
+      "**/bin/**/*.ts"
+    ]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "The AWS CDK code has been modified. Perform a comprehensive security review:\n\n1. **Analyze Context**: Examine the AWS resources being defined in the saved file. Understand what infrastructure is being created or modified.\n\n2. **Invoke Security Tool**: Use the available tools from the 'well-architected-security-mcp-server' to audit the code against the AWS Well-Architected Framework (Security Pillar).\n\n3. **Evaluate Risks**: Focus on high-risk misconfigurations:\n   - Open or overly permissive security groups (e.g., 0.0.0.0/0 on sensitive ports)\n   - Unencrypted data at rest (S3 buckets, DynamoDB tables, EBS volumes)\n   - Unencrypted data in transit (missing HTTPS enforcement)\n   - Overly permissive IAM roles or policies (wildcard permissions, excessive privileges)\n   - Public access to sensitive resources (S3 buckets without BlockPublicAccess)\n   - Missing logging and monitoring configurations\n   - Lack of deletion protection on critical resources (if production)\n   \n   Ignore minor informational suggestions to keep feedback focused on critical issues.\n\n4. **Report & Remediate**:\n   - If critical issues are found:\n     * Insert a comment directly above the problematic code block explaining the security risk in Japanese (following project conventions)\n     * Suggest the specific CDK code change required to fix it (e.g., adding `encryption: s3.BucketEncryption.S3_MANAGED`)\n     * Provide the corrected code snippet\n   - If no critical issues are found:\n     * Explicitly state \"Security Check Passed ✓\" in the chat/logs\n     * Do NOT modify the file\n     \n5. **Consider Project Context**: \n   - This is a development environment where RemovalPolicy.DESTROY is expected\n   - Follow the project's security guidelines from cdk-security.md\n   - Ensure L2 constructs with grant methods are used for IAM permissions\n   - Verify encryption is enabled for all data stores"
+  }
+}

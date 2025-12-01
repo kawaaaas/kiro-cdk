@@ -8,7 +8,7 @@
   - 要件: 全般
 
 - [ ] 2. バックエンドスタックの実装
-- [ ] 2.1 DynamoDB Table の作成
+- [x] 2.1 DynamoDB Table の作成
 
   - Memory Table を作成
   - パーティションキー userId、ソートキー date を設定

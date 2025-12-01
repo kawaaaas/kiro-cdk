@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "name": "Documentation to Code Sync",
+  "description": "Monitors changes to requirement documentation files and prompts the agent to update the corresponding application logic. The agent will read the updated documentation, identify modified business rules, find relevant source code files, update the implementation to satisfy new requirements, add comments referencing the documentation, and preserve existing functionality unless explicitly contradicted.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "docs/**/*.md",
+      "*.md",
+      "docs/**/*.txt",
+      "requirements/**/*.md",
+      "specs/**/*.md"
+    ]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "The requirement documentation has been updated. Your task is to reflect these changes in the application logic:\n\n1. Read the updated documentation and identify the modified business rules or logic.\n2. Find the relevant source code files that implement this logic.\n3. Update the implementation code to satisfy the new requirements.\n4. Add comments in the code referencing the specific section of the documentation you updated.\n5. Do not remove existing functionality unless explicitly contradicted by the new requirements.\n\nPlease analyze the changes and update the codebase accordingly."
+  }
+}
