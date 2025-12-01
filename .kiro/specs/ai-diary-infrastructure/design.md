@@ -21,43 +21,50 @@
 │   ユーザー   │
 └──────┬──────┘
        │
-       ├─────────────────────────────────┐
-       │                                 │
-       │ (HTTPS)                         │ (HTTPS)
-       ▼                                 ▼
-┌──────────────┐              ┌──────────────────┐
-│  CloudFront  │              │  API Gateway     │
-│  (CDN)       │              │  (HTTP API)      │
-└──────┬───────┘              └────────┬─────────┘
-       │                               │
-       │ (OAC)                         │
-       ▼                               ▼
-┌──────────────┐              ┌──────────────────┐
-│  S3 Bucket   │              │  Lambda Function │
-│  (Frontend)  │              │  (Node.js 22.x)  │
-└──────────────┘              └────────┬─────────┘
-                                       │
-                              ┌────────┴────────┐
-                              │                 │
-                              ▼                 ▼
-                       ┌─────────────┐   ┌─────────────────┐
-                       │  DynamoDB   │   │    Bedrock      │
-                       │  (Memories) │   │ (Claude H 4.5)  │
-                       └─────────────┘   └─────────────────┘
+       │ (HTTPS)
+       ▼
+┌──────────────────────────────┐
+│      CloudFront (CDN)        │
+│  単一オリジン・単一ドメイン   │
+└──────┬───────────────────────┘
+       │
+       ├─────────────────┬
+       │                 │
+       │ (/)             │ (/api/*)
+       │ (OAC)           │
+       ▼                 ▼
+┌──────────────┐  ┌──────────────────┐
+│  S3 Bucket   │  │  API Gateway     │
+│  (Frontend)  │  │  (HTTP API)      │
+└──────────────┘  └────────┬─────────┘
+                           │
+                           ▼
+                  ┌──────────────────┐
+                  │  Lambda Function │
+                  │  (Node.js 22.x)  │
+                  └────────┬─────────┘
+                           │
+                  ┌────────┴────────┐
+                  │                 │
+                  ▼                 ▼
+           ┌─────────────┐   ┌─────────────────┐
+           │  DynamoDB   │   │    Bedrock      │
+           │  (Memories) │   │ (Claude H 4.5)  │
+           └─────────────┘   └─────────────────┘
 ```
 
 ### データフロー
 
 1. **静的コンテンツ配信**:
 
-   - ユーザー → CloudFront → S3 Bucket → HTML/CSS/JS 返却
+   - ユーザー → CloudFront (/) → S3 Bucket → HTML/CSS/JS 返却
 
 2. **日記取得（既存データ）**:
 
-   - ユーザー → API Gateway → Lambda → DynamoDB 検索 → データ返却
+   - ユーザー → CloudFront (/api/\*) → API Gateway → Lambda → DynamoDB 検索 → データ返却
 
 3. **日記生成（新規データ）**:
-   - ユーザー → API Gateway → Lambda → DynamoDB 検索（データなし）
+   - ユーザー → CloudFront (/api/\*) → API Gateway → Lambda → DynamoDB 検索（データなし）
    - → Bedrock 呼び出し → AI 生成 → DynamoDB 保存 → データ返却
 
 ## コンポーネントとインターフェース
@@ -79,15 +86,25 @@
 
 #### CloudFront Distribution (CDN)
 
-**目的**: S3 バケットのコンテンツをグローバルに配信
+**目的**: 単一ドメインで静的コンテンツと API を配信する統合エントリーポイント
 
 **設定**:
 
-- オリジン: Frontend Bucket（OAC 使用）
+- オリジン 1（デフォルト）: Frontend Bucket（OAC 使用）
+  - パスパターン: `/`（デフォルト）
+  - キャッシュポリシー: CachingOptimized
+- オリジン 2: API Gateway
+  - パスパターン: `/api/*`
+  - キャッシュポリシー: CachingDisabled（動的コンテンツのため）
+  - オリジンプロトコルポリシー: HTTPS_ONLY
 - デフォルトルートオブジェクト: index.html
 - ビューワープロトコルポリシー: REDIRECT_TO_HTTPS
-- キャッシュポリシー: CachingOptimized
 - 価格クラス: PriceClass.PRICE_CLASS_100（北米・ヨーロッパ）
+
+**ビヘイビア設定**:
+
+- デフォルトビヘイビア（`/*`）: S3 オリジンへルーティング
+- `/api/*` ビヘイビア: API Gateway オリジンへルーティング
 
 ### 2. バックエンド API スタック
 
@@ -153,18 +170,24 @@ interface MemoryData {
 
 #### API Gateway (HTTP API)
 
-**目的**: フロントエンドからの HTTP リクエストを受け付け、Lambda 関数にルーティング
+**目的**: CloudFront 経由で HTTP リクエストを受け付け、Lambda 関数にルーティング
 
 **設定**:
 
 - タイプ: HTTP API（REST API より低コスト・低レイテンシ）
-- CORS: 有効（すべてのオリジンを許可）
+- CORS: 無効（CloudFront が単一オリジンとして機能するため不要）
 - ログ: CloudWatch Logs に出力
 
 **エンドポイント**:
 
 - `GET /memories?userId={userId}&date={date}`
+  - CloudFront 経由のアクセスパス: `/api/memories?userId={userId}&date={date}`
   - レスポンス: `{ title: string, content: string }`
+
+**注意事項**:
+
+- API Gateway は CloudFront からのみアクセスされる
+- フロントエンドからは `/api/*` パスで CloudFront 経由でアクセス
 
 ## データモデル
 
@@ -277,55 +300,59 @@ _すべての_ CloudFront ディストリビューションは、ビューワー
 _すべての_ CloudFront ディストリビューションは、デフォルトルートオブジェクトが「index.html」に設定されていなければならない
 **検証方法**: Requirements 1.5
 
-**Property 6: API Gateway の CORS 設定**
-_すべての_ API Gateway は、CORS 設定が有効になっていなければならない
-**検証方法**: Requirements 2.2
+**Property 6: CloudFront の複数オリジン設定**
+_すべての_ CloudFront ディストリビューションは、S3 オリジン（デフォルト）と API Gateway オリジン（/api/\*）の 2 つのオリジンが設定されていなければならない
+**検証方法**: Requirements 1.6
 
-**Property 7: API Gateway のエンドポイント存在**
+**Property 7: CloudFront の API パスルーティング**
+_すべての_ CloudFront ディストリビューションは、`/api/*` パスパターンが API Gateway オリジンにルーティングされていなければならない
+**検証方法**: Requirements 1.7
+
+**Property 8: API Gateway のエンドポイント存在**
 _すべての_ API Gateway は、`GET /memories`エンドポイントが定義されていなければならない
 **検証方法**: Requirements 2.3
 
-**Property 8: Lambda 関数のランタイム設定**
+**Property 9: Lambda 関数のランタイム設定**
 _すべての_ Memory Function は、Node.js 22.x ランタイムを使用していなければならない
 **検証方法**: Requirements 3.1
 
-**Property 9: Lambda 関数のタイムアウト設定**
+**Property 10: Lambda 関数のタイムアウト設定**
 _すべての_ Memory Function は、タイムアウトが 30 秒以上に設定されていなければならない
 **検証方法**: Requirements 3.2
 
-**Property 10: Lambda 関数の環境変数設定**
+**Property 11: Lambda 関数の環境変数設定**
 _すべての_ Memory Function は、環境変数 TABLE_NAME が設定されていなければならない
 **検証方法**: Requirements 3.4
 
-**Property 11: DynamoDB テーブルのキースキーマ**
+**Property 12: DynamoDB テーブルのキースキーマ**
 _すべての_ Memory Table は、パーティションキー「userId」とソートキー「date」が文字列型で定義されていなければならない
 **検証方法**: Requirements 4.1, 4.2
 
-**Property 12: DynamoDB テーブルの課金モード**
+**Property 13: DynamoDB テーブルの課金モード**
 _すべての_ Memory Table は、オンデマンド課金モードが設定されていなければならない
 **検証方法**: Requirements 4.3
 
-**Property 13: DynamoDB テーブルの暗号化**
+**Property 14: DynamoDB テーブルの暗号化**
 _すべての_ Memory Table は、暗号化が有効になっていなければならない
 **検証方法**: Requirements 4.4
 
-**Property 14: DynamoDB テーブルの削除ポリシー**
+**Property 15: DynamoDB テーブルの削除ポリシー**
 _すべての_ Memory Table は、RemovalPolicy.DESTROY が設定されていなければならない
 **検証方法**: Requirements 4.5, 10.2
 
-**Property 15: DynamoDB テーブルの PITR**
+**Property 16: DynamoDB テーブルの PITR**
 _すべての_ Memory Table は、ポイントインタイムリカバリが有効になっていなければならない
 **検証方法**: Requirements 4.6
 
-**Property 16: IAM 権限の付与方法**
+**Property 17: IAM 権限の付与方法**
 _すべての_ Memory Function は、Memory Table へのアクセスに grantReadWriteData メソッドを使用して権限が付与されていなければならない
 **検証方法**: Requirements 7.1
 
-**Property 17: CloudWatch Logs の保持期間**
+**Property 18: CloudWatch Logs の保持期間**
 _すべての_ CloudWatch Log Groups は、ログ保持期間が 1 週間に設定されていなければならない
 **検証方法**: Requirements 8.3
 
-**Property 18: リソースタグの一括適用**
+**Property 19: リソースタグの一括適用**
 _すべての_ CDK スタックは、Environment、Project、ManagedBy タグがスタックレベルで適用されていなければならない
 **検証方法**: Requirements 9.1, 9.2, 9.3, 9.4
 
@@ -333,47 +360,47 @@ _すべての_ CDK スタックは、Environment、Project、ManagedBy タグが
 
 これらのプロパティは、Lambda 関数の実行時の動作を検証します。
 
-**Property 19: クエリパラメータの抽出**
+**Property 20: クエリパラメータの抽出**
 _任意の_ GET リクエストに対して、Memory Function はクエリパラメータから「userId」と「date」を正しく抽出しなければならない
 **検証方法**: Requirements 5.1
 
-**Property 20: DynamoDB 検索の実行**
+**Property 21: DynamoDB 検索の実行**
 _任意の_ userId と date に対して、Memory Function は Memory Table に対して GetItem リクエストを実行しなければならない
 **検証方法**: Requirements 5.2
 
-**Property 21: 既存データの JSON 返却**
+**Property 22: 既存データの JSON 返却**
 _任意の_ Memory Table に存在するデータに対して、Memory Function はタイトルと本文を含む JSON 形式のレスポンスを返却しなければならない
 **検証方法**: Requirements 5.3
 
-**Property 22: データ不在時の AI 呼び出し**
+**Property 23: データ不在時の AI 呼び出し**
 _任意の_ Memory Table に存在しない userId と date の組み合わせに対して、Memory Function は AI Service を呼び出さなければならない
 **検証方法**: Requirements 5.4
 
-**Property 23: AI 生成データの DB 保存**
+**Property 24: AI 生成データの DB 保存**
 _任意の_ AI Service が生成した日記データに対して、Memory Function は Memory Table に PutItem リクエストを実行しなければならない
 **検証方法**: Requirements 5.5
 
-**Property 24: AI 生成データの JSON 返却**
+**Property 25: AI 生成データの JSON 返却**
 _任意の_ AI Service が生成した日記データに対して、Memory Function はタイトルと本文を含む JSON 形式のレスポンスを返却しなければならない
 **検証方法**: Requirements 5.6
 
-**Property 25: エラー時の適切なレスポンス**
+**Property 26: エラー時の適切なレスポンス**
 _任意の_ エラーケース（パラメータ不足、DB 接続エラー、AI 呼び出しエラー等）に対して、Memory Function は適切な HTTP ステータスコード（400、500 等）とエラーメッセージを返却しなければならない
 **検証方法**: Requirements 5.7
 
-**Property 26: プロンプトへの日付含有**
+**Property 27: プロンプトへの日付含有**
 _任意の_ 日付に対して、Memory Function が AI Service に送信するプロンプトには指定された日付が含まれていなければならない
 **検証方法**: Requirements 6.3
 
-**Property 27: AI レスポンスのパース**
+**Property 28: AI レスポンスのパース**
 _任意の_ AI Service からのレスポンスに対して、Memory Function はタイトルと本文を正しく抽出しなければならない
 **検証方法**: Requirements 6.4
 
-**Property 28: CloudWatch Logs へのログ出力**
+**Property 29: CloudWatch Logs へのログ出力**
 _任意の_ Memory Function の実行に対して、システムは CloudWatch Logs にログを出力しなければならない
 **検証方法**: Requirements 8.1
 
-**Property 29: エラー時のログ記録**
+**Property 30: エラー時のログ記録**
 _任意の_ Memory Function でのエラー発生時に対して、システムはエラー詳細を CloudWatch Logs に記録しなければならない
 **検証方法**: Requirements 8.5
 
