@@ -67,8 +67,60 @@ export class CdnConstruct extends Construct {
     // 注意: S3Originは非推奨の警告が出るが、現在のCDKバージョンではこれを使用
     const s3Origin = new origins.S3Origin(props.frontendBucket);
 
+    // 🔒 セキュリティ改善: Lambda@Edgeを使用してシークレットを動的に注入
+    // unsafeUnwrap()の使用を避け、CloudFormationテンプレートへのシークレット露出を防止
+
+    // Lambda@Edge関数: オリジンリクエスト時にカスタムヘッダーを追加
+    const edgeFunction = new cloudfront.experimental.EdgeFunction(
+      this,
+      "OriginRequestFunction",
+      {
+        runtime: lambda.Runtime.NODEJS_22_X,
+        handler: "index.handler",
+        code: lambda.Code.fromInline(`
+const { SecretsManagerClient, GetSecretValueCommand } = require("@aws-sdk/client-secrets-manager");
+
+// シークレットのキャッシュ（Lambda@Edge実行環境の再利用時にAPI呼び出しを削減）
+let cachedSecret = null;
+
+exports.handler = async (event) => {
+  const request = event.Records[0].cf.request;
+  
+  try {
+    // Secrets Managerからシークレット値を取得（キャッシュ利用）
+    if (!cachedSecret) {
+      const client = new SecretsManagerClient({ region: "us-east-1" });
+      const command = new GetSecretValueCommand({
+        SecretId: "${props.apiSecret.secretArn}",
+      });
+      const response = await client.send(command);
+      cachedSecret = response.SecretString;
+    }
+    
+    // カスタムヘッダーを追加
+    request.headers["x-origin-verify"] = [{ key: "x-origin-verify", value: cachedSecret }];
+  } catch (error) {
+    console.error("Error retrieving secret:", error);
+    // エラー時はリクエストを拒否
+    return {
+      status: "403",
+      statusDescription: "Forbidden",
+    };
+  }
+  
+  return request;
+};
+        `),
+        memorySize: 128,
+        timeout: cdk.Duration.seconds(5),
+      }
+    );
+
+    // Lambda@EdgeにSecrets Managerへの読み取り権限を付与
+    props.apiSecret.grantRead(edgeFunction);
+
     // API Gatewayオリジンの作成 (要件 7.6, 7.7)
-    // セキュリティ: カスタムヘッダー（x-origin-verify）を追加
+    // セキュリティ: Lambda@Edgeがカスタムヘッダー（x-origin-verify）を動的に追加
     // Lambda関数がこのヘッダーを検証して、CloudFront経由のアクセスのみを許可
     const apiOrigin = new origins.HttpOrigin(
       `${props.httpApi.apiId}.execute-api.${
@@ -76,21 +128,7 @@ export class CdnConstruct extends Construct {
       }.amazonaws.com`,
       {
         protocolPolicy: cloudfront.OriginProtocolPolicy.HTTPS_ONLY,
-        customHeaders: {
-          // ⚠️ セキュリティ注意: unsafeUnwrap()を使用
-          // unsafeUnwrap()はシークレット値をCloudFormationテンプレートにプレーンテキストとして埋め込みます
-          // これは以下のリスクがあります：
-          // - CloudFormationテンプレートを閲覧できる人がシークレット値を見ることができる
-          // - CloudFormationスタックイベントやログにシークレットが露出する可能性
-          //
-          // より安全な代替案（本番環境では検討すべき）：
-          // 1. AWS WAFを使用してCloudFront→API Gatewayのアクセス制御
-          // 2. API GatewayでIAM認証を使用し、CloudFrontにSigV4署名を実装
-          // 3. Lambda@Edgeでヘッダーを動的に追加
-          //
-          // 開発環境では、要件を満たすための妥協案として許容
-          "x-origin-verify": props.apiSecret.secretValue.unsafeUnwrap(),
-        },
+        // カスタムヘッダーはLambda@Edgeで動的に追加されるため、ここでは指定しない
       }
     );
 
@@ -110,6 +148,13 @@ export class CdnConstruct extends Construct {
             cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS, // HTTPS強制 (要件 1.4)
           cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED, // 動的コンテンツのためキャッシュ無効
           allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
+          // Lambda@Edgeをオリジンリクエスト時に実行
+          edgeLambdas: [
+            {
+              functionVersion: edgeFunction.currentVersion,
+              eventType: cloudfront.LambdaEdgeEventType.ORIGIN_REQUEST,
+            },
+          ],
         },
       },
       // デフォルトルートオブジェクト (要件 1.5)

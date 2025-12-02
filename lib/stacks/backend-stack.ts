@@ -21,40 +21,44 @@ import { LambdaConstruct } from "../constructs/lambda-construct";
  * - スタックレベルでのタグ一括適用
  */
 export class BackendStack extends cdk.Stack {
-	/**
-	 * データベースコンストラクト
-	 */
-	public readonly database: DatabaseConstruct;
+  /**
+   * データベースコンストラクト
+   */
+  public readonly database: DatabaseConstruct;
 
-	/**
-	 * Lambda関数コンストラクト
-	 */
-	public readonly lambda: LambdaConstruct;
+  /**
+   * Lambda関数コンストラクト
+   */
+  public readonly lambda: LambdaConstruct;
 
-	/**
-	 * API Gatewayコンストラクト
-	 */
-	public readonly api: ApiConstruct;
+  /**
+   * API Gatewayコンストラクト
+   */
+  public readonly api: ApiConstruct;
 
-	constructor(scope: Construct, id: string, props?: cdk.StackProps) {
-		super(scope, id, props);
+  constructor(scope: Construct, id: string, props?: cdk.StackProps) {
+    super(scope, id, {
+      ...props,
+      // 開発環境用: 削除保護を無効化 (要件 10.5)
+      terminationProtection: false,
+    });
 
-		// データベースコンストラクトの作成
-		this.database = new DatabaseConstruct(this, "Database");
+    // データベースコンストラクトの作成
+    this.database = new DatabaseConstruct(this, "Database");
 
-		// Lambda関数コンストラクトの作成
-		this.lambda = new LambdaConstruct(this, "Lambda", {
-			memoryTable: this.database.memoryTable,
-		});
+    // Lambda関数コンストラクトの作成
+    this.lambda = new LambdaConstruct(this, "Lambda", {
+      memoryTable: this.database.memoryTable,
+    });
 
-		// API Gatewayコンストラクトの作成
-		this.api = new ApiConstruct(this, "Api", {
-			memoryFunction: this.lambda.memoryFunction,
-		});
+    // API Gatewayコンストラクトの作成
+    this.api = new ApiConstruct(this, "Api", {
+      memoryFunction: this.lambda.memoryFunction,
+    });
 
-		// スタックレベルでタグを一括適用 (要件 9.1, 9.2, 9.3, 9.4)
-		cdk.Tags.of(this).add("Environment", "Development");
-		cdk.Tags.of(this).add("Project", "AIDiary");
-		cdk.Tags.of(this).add("ManagedBy", "CDK");
-	}
+    // スタックレベルでタグを一括適用 (要件 9.1, 9.2, 9.3, 9.4)
+    cdk.Tags.of(this).add("Environment", "Development");
+    cdk.Tags.of(this).add("Project", "AIDiary");
+    cdk.Tags.of(this).add("ManagedBy", "CDK");
+  }
 }
