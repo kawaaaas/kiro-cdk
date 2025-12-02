@@ -65,7 +65,7 @@
   - BackendStack から ApiConstruct を使用
   - 要件: 2.1, 2.3, 2.4, 2.5, 7.4, 7.6, 8.2
 
-- [ ] 2.6 バックエンドコンストラクトのユニットテストを作成
+- [x] 2.6 バックエンドコンストラクトのユニットテストを作成
 
   - DatabaseConstruct のテストを作成
   - LambdaConstruct のテストを作成
@@ -76,7 +76,7 @@
   - 要件: 全般
 
 - [ ] 3. フロントエンドスタックの実装
-- [ ] 3.1 StorageConstruct の作成
+- [x] 3.1 StorageConstruct の作成
 
   - lib/constructs/storage-construct.ts を作成
   - Frontend Bucket を作成
@@ -84,7 +84,7 @@
   - RemovalPolicy.DESTROY、autoDeleteObjects を設定
   - 要件: 1.1, 1.2, 10.1
 
-- [ ] 3.2 CdnConstruct の作成
+- [x] 3.2 CdnConstruct の作成
 
   - lib/constructs/cdn-construct.ts を作成
   - S3 オリジンをデフォルトとして作成（OAC 使用）
