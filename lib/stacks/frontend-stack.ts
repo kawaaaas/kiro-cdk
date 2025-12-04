@@ -1,6 +1,5 @@
 import * as cdk from "aws-cdk-lib";
 import type * as apigatewayv2 from "aws-cdk-lib/aws-apigatewayv2";
-import type * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import type { Construct } from "constructs";
 import { CdnConstruct } from "../constructs/cdn-construct";
 import { StorageConstruct } from "../constructs/storage-construct";
@@ -13,11 +12,6 @@ export interface FrontendStackProps extends cdk.StackProps {
 	 * バックエンドAPI (HTTP API)
 	 */
 	readonly httpApi: apigatewayv2.HttpApi;
-
-	/**
-	 * CloudFront→API Gateway認証用のシークレット
-	 */
-	readonly apiSecret: secretsmanager.Secret;
 }
 
 /**
@@ -35,7 +29,7 @@ export interface FrontendStackProps extends cdk.StackProps {
  * - スタックレベルでのタグ一括適用
  *
  * 依存関係:
- * - BackendStackからhttpApiとapiSecretを受け取る
+ * - BackendStackからhttpApiを受け取る
  */
 export class FrontendStack extends cdk.Stack {
 	/**
@@ -62,7 +56,6 @@ export class FrontendStack extends cdk.Stack {
 		this.cdn = new CdnConstruct(this, "Cdn", {
 			frontendBucket: this.storage.frontendBucket,
 			httpApi: props.httpApi,
-			apiSecret: props.apiSecret,
 		});
 
 		// スタックレベルでタグを一括適用 (要件 9.1, 9.2, 9.3, 9.4)

@@ -3,7 +3,6 @@ import * as apigatewayv2 from "aws-cdk-lib/aws-apigatewayv2";
 import { HttpLambdaIntegration } from "aws-cdk-lib/aws-apigatewayv2-integrations";
 import type * as lambda from "aws-cdk-lib/aws-lambda";
 import * as logs from "aws-cdk-lib/aws-logs";
-import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import { Construct } from "constructs";
 
 /**
@@ -23,7 +22,6 @@ export interface ApiConstructProps {
  *
  * 公開プロパティ:
  * - httpApi: HTTP API
- * - apiSecret: CloudFront→API Gateway認証用のシークレット
  *
  * 依存関係:
  * - memoryFunction: LambdaConstructから渡される
@@ -33,11 +31,10 @@ export interface ApiConstructProps {
  * - GET /memoriesエンドポイントの設定
  * - Lambda統合の設定
  * - CloudWatch Logsへのアクセスログ出力
- * - CloudFront認証用のシークレット生成
  *
  * セキュリティ:
  * - CloudFrontからのカスタムヘッダー（x-origin-verify）をLambda関数内で検証
- * - 直接API Gatewayへのアクセスを防止
+ * - 直接API Gatewayへのアクセスを防止（開発環境用ハードコード値）
  *
  * 要件: 2.1, 2.3, 2.4, 2.5, 7.4, 8.2
  */
@@ -47,39 +44,8 @@ export class ApiConstruct extends Construct {
    */
   public readonly httpApi: apigatewayv2.HttpApi;
 
-  /**
-   * CloudFront→API Gateway認証用のシークレット
-   */
-  public readonly apiSecret: secretsmanager.Secret;
-
   constructor(scope: Construct, id: string, props: ApiConstructProps) {
     super(scope, id);
-
-    // CloudFront→API Gateway認証用のシークレットを生成 (要件 7.4)
-    // セキュリティ: CloudFront経由のアクセスのみを許可するため
-    // CloudFrontはこのシークレット値をカスタムヘッダー（x-origin-verify）として送信
-    // Lambda関数はこのヘッダーを検証して、CloudFront経由のリクエストのみを処理
-    this.apiSecret = new secretsmanager.Secret(this, "ApiSecret", {
-      description:
-        "Secret header value for CloudFront to API Gateway authentication",
-      generateSecretString: {
-        excludePunctuation: true,
-        includeSpace: false,
-        passwordLength: 32,
-      },
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
-      // クロス環境で使用するため物理名を明示的に設定
-      secretName: `ai-diary-api-secret-${cdk.Stack.of(this).account}`,
-    });
-
-    // Lambda関数にシークレットへの読み取り権限を付与 (要件 7.1, 7.2)
-    this.apiSecret.grantRead(props.memoryFunction);
-
-    // Lambda関数にシークレットARNを環境変数として渡す
-    props.memoryFunction.addEnvironment(
-      "API_SECRET_ARN",
-      this.apiSecret.secretArn
-    );
 
     // CloudWatch Logsのロググループを作成 (要件 8.2)
     const logGroup = new logs.LogGroup(this, "ApiLogGroup", {
@@ -97,7 +63,7 @@ export class ApiConstruct extends Construct {
 
     // HTTP APIの作成 (要件 2.1, 7.4)
     // セキュリティ: CloudFrontからのカスタムヘッダーをLambda関数内で検証
-    // Lambda関数がx-origin-verifyヘッダーの値をSecretsManagerのシークレットと照合
+    // Lambda関数がx-origin-verifyヘッダーの値をハードコード値と照合（開発環境用）
     this.httpApi = new apigatewayv2.HttpApi(this, "HttpApi", {
       // API名
       apiName: "AIDiaryApi",
@@ -107,9 +73,11 @@ export class ApiConstruct extends Construct {
       corsPreflight: undefined,
     });
 
-    // GET /memoriesエンドポイントの作成 (要件 2.3)
+    // GET /api/memoriesエンドポイントの作成 (要件 2.3)
+    // CloudFrontから /api/memories でアクセスされ、originPathで /$default が追加される
+    // 最終的に /$default/api/memories となるため、API Gatewayのルートも /api/memories にする
     this.httpApi.addRoutes({
-      path: "/memories",
+      path: "/api/memories",
       methods: [apigatewayv2.HttpMethod.GET],
       integration: memoryIntegration,
     });
@@ -133,12 +101,5 @@ export class ApiConstruct extends Construct {
         }),
       };
     }
-
-    // CloudFormation出力: CloudFrontで使用するシークレットARN (要件 7.4)
-    new cdk.CfnOutput(this, "ApiSecretArn", {
-      value: this.apiSecret.secretArn,
-      description: "Secret ARN for CloudFront custom header (x-origin-verify)",
-      exportName: `${cdk.Stack.of(this).stackName}-ApiSecretArn`,
-    });
   }
 }
